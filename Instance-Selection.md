@@ -41,21 +41,22 @@ rank count controls.
 
 ## What it costs
 
-Reaching the target evolution time is estimated at 38–76 hours, from the
-reference run's ≈14,600 core-hours divided over 192 cores, with a factor for
-Genoa being faster per core than the reference cluster.
+Measured 2026-08-21: **4.16 sec/iter**, so t = 2000 M is 33,333 iterations
+and **38.5 hours**.
 
-| | 38 h | 51 h | 76 h |
-| --- | --- | --- | --- |
-| c7a.48xlarge at 2.978 USD/h | 113 USD | 152 USD | **226 USD** |
-| m7a.48xlarge at 3.747 USD/h | 142 USD | 190 USD | 285 USD |
+| | t = 2000 M, measured | truncated at 1500 M |
+| --- | --- | --- |
+| c7a.48xlarge at 2.978 USD/h | **115 USD, 38.5 h** | 86 USD, 28.9 h |
+| m7a.48xlarge at 3.747 USD/h | 144 USD, 38.5 h | 108 USD, 28.9 h |
 
-Against a 300 USD budget, the choice is worth 29–59 USD.
+Against a 300 USD budget, the choice between the two types is worth 29 USD at
+the measured length, against 59 at the old pessimistic 76 hours — the
+projection this replaces read 38–76 hours and 113–226 USD, from the reference
+run's ≈14,600 core-hours divided over 192 cores with a guessed factor of
+1.5–2× for Genoa. It measures **2.07×**.
 
-**These hours are still an extrapolation.** Evolution throughput at full
-resolution is unmeasured, and it is now the largest open number in the
-budget — larger than the memory question ever was, because unlike memory it
-scales the whole bill linearly. See
+The condition travels with the number: the probe covered t = 0–63 M, pure
+inspiral, so 38.5 hours is close to a floor. See
 [Measured Numbers](Measured-Numbers#evolution-throughput).
 
 ## What would move the decision back
@@ -64,6 +65,10 @@ scales the whole bill linearly. See
 `r7a.48xlarge` (1536 GiB) behind it. The trigger would be the working set
 growing past the remaining 2.8x headroom — plausibly at merger, when the
 refinement structure tracks two objects becoming one.
+
+The 2026-08-21 throughput probe reproduced the memory figure on c7a.48xlarge
+itself — Carpet 125.273 GByte, 137 of 369 GiB across the node — so the
+decision no longer rests on a measurement taken on a different instance type.
 
 That is worth watching rather than pre-paying for: the refinement box radii
 are fixed in M by `CarpetRegrid2`, so the total cell count does not change

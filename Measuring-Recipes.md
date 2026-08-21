@@ -85,35 +85,78 @@ checkpoint took a 100 GB volume to 96%.
 ## Throughput probe
 
 **Answers:** sec/iter at full resolution, and therefore the whole cost model.
-**Status: not yet run.** This is the open task.
+**Run 2026-08-21: 4.16 sec/iter.** See
+[Measured Numbers](Measured-Numbers#evolution-throughput).
 
-### Prerequisite
-
-The Cactus log carries **no per-line timestamps**, which is why the dx=28
-figure on [Measured Numbers](Measured-Numbers#evolution-throughput) is a range
-rather than a value. Before running this, arrange for elapsed time to appear
-per iteration — through Carpet's timer output, or by timestamping in the
-bootstrap log.
+Repeat it when something changes that could move the rate — a different
+instance type, a different rank count, a rebuilt image — or to find out what
+the merger costs once a production run is near t = 713 M.
 
 ### Recipe
 
-1. A full resolution parameter file with `cctk_itlast` set so the run lasts
-   **at least an hour** after the import. A short sample is worse than no
-   sample: the simulation repository once read 30 sec/iter from iterations
-   32–36 where the settled figure was 43, and the first iterations of any run
-   are dominated by start-up analysis — AHFinderDirect's first horizon search,
-   Multipole, and the 2D output at iteration 0.
-2. `c7a.48xlarge`, np=192, the production instance.
-3. Discard the first several minutes of iterations before fitting a rate.
-4. About 3 USD.
+```bash
+make upload-probe PROBE_MINUTES=90
+# then in stacks/compute/terraform.tfvars:
+#   run_mode            = "simulation"
+#   instance_type       = "c7a.48xlarge"
+#   run_name            = "phase5-throughput-dx19p2"
+#   parfile             = "bhns_gw230529_probe.par"
+#   mpi_procs           = 192
+#   root_volume_size_gb = 500
+make run
+make throughput          # read it, live or afterwards
+```
+
+Roughly 105 minutes of instance time, about 7 USD all in.
+
+### Why it is built the way it is
+
+**The parfile ends the run, nothing else does.** `make upload-probe` writes
+`Cactus::terminate = "runtime"` and `Cactus::max_runtime = 90` into a copy of
+the production parfile. That cap is the only thing bounding what a probe
+bills: `auto_shutdown` fires when the run *exits*, and a full resolution run
+does not exit for days. A probe launched against the production parfile is a
+machine at 3 USD/h waiting to be noticed.
+
+**Ninety minutes, not sixty.** Carpet averages its own reading over ten wall
+clock minutes, the start of a run is dominated by things that happen once, and
+the hourly checkpoint has to fall *inside* the window — the 76 seconds it
+stops every rank belong in the budget as much as the evolution does.
+
+**Nothing is switched off to make it look faster.** Checkpointing stays at the
+production cadence. A probe that disabled it would measure a run nobody is
+going to make.
+
+**Do not sample a short window.** The mistake has been made twice: the
+simulation repository read 30 sec/iter off iterations 32–36 of a run whose
+settled rate was 43, and the 2026-08-20 memory probe stopped at iteration 4,
+where Carpet reported 29.37 M/h against the 54.06 M/h a settled run gives.
+That is a factor of 1.8 in the budget. `scripts/read_throughput.sh` refuses to
+project from a window shorter than two Carpet averaging windows, and says
+**NOT SETTLED** loudly when it does.
+
+### Reading the answer
+
+`make throughput` fetches the current run's log from the bucket and reports
+both readings — Carpet's `physical_time_per_hour` and the wall clock between
+stamped lines — plus the difference between them, which is the tax paid
+outside the evolution loop. It also lists individual stalls, which is how the
+checkpoint write and the 2D output get priced separately.
+
+It works on any log, including ones from before the line stamping, because
+Carpet's own figure needs no timestamps:
+
+```bash
+scripts/read_throughput.sh s3://<bucket>/<run>/output/<run>/run/cactus-stdout.log
+scripts/read_throughput.sh --target-time 1500 --usd-per-hour 3.05 run.log
+```
 
 ### What to compare against
 
 The reference run managed **3.30 sec/iter at dt = 0.06 M with 480 ranks**
-across 12 nodes. Same per-core speed at 192 ranks would be 8.25 sec/iter;
-faster cores should beat that; a bandwidth-bound evolution on one node might
-not scale the way rank count alone suggests. That spread is the whole
-uncertainty in the 38–76 hour band.
+across 12 nodes. Equal per-core speed at 192 ranks would be 8.25 sec/iter.
+Measured 4.16 puts a Genoa core at 2.07× the reference cluster's, just past
+the optimistic end of the 1.5–2× that was assumed.
 
 ---
 
