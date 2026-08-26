@@ -28,9 +28,17 @@ attached** — dx, rank count, instance type, date.
 
 ## What is not settled
 
-**Evolution throughput at full resolution has not been measured.** Everything
-in the cost model still rests on extrapolating the reference run's
-core-hours. See [Measured Numbers](Measured-Numbers#evolution-throughput).
+**The merger.** Every throughput number here comes from pure inspiral —
+the longest cloud sample covers t = 0–133 M, and the merger is at t ≈ 713 M.
+Grid point counts will not grow, but con2prim iteration counts can, so the
+38.5 hour figure is a floor rather than an estimate. The sibling repository's
+Phase 3 run crossed the merger at dx = 28 without slowing, which is
+encouraging and not the same resolution.
+
+Evolution throughput at full resolution **has** been measured — 4.16 sec/iter
+on 2026-08-21, and 4.08 on a recovered run on 2026-08-26. The line that stood
+here saying otherwise predated both. See
+[Measured Numbers](Measured-Numbers#evolution-throughput).
 
 ## Reading a number from here
 

@@ -139,6 +139,7 @@ cold start.
 | 28 | 32 | 5.61 | m7a.8xlarge | 64 iterations, not settled |
 | 19.2 | 480 | 3.30 | reference cluster, 12 nodes | reference run, dt = 0.06 M |
 | **19.2** | **192** | **4.16** | **c7a.48xlarge** | **828 iterations over 57 min, 2026-08-21** |
+| **19.2** | **192** | **4.08** | **c7a.48xlarge**, recovered from a checkpoint | **800 iterations over 54 min, 2026-08-26** |
 
 **4.16 sec/iter at dt = 0.06 M**, so t = 2000 M is 33,333 iterations:
 **38.5 hours, 115 USD**.
@@ -149,7 +150,7 @@ cold start.
 | --- | --- | --- |
 | Median sample | **3.75 sec/iter** | the evolution loop alone |
 | Window mean | **4.16 sec/iter** | every overhead the run actually paid |
-| `Carpet::physical_time_per_hour`, median | 54.06 M/h (= 4.00 sec/iter) | Carpet's own trailing average |
+| `Carpet::physical_time_per_hour`, median | 54.06 M/h (= 4.00 sec/iter) | Carpet's own reading — see the correction below |
 | Carpet / wall clock | **0.961** | the two agree to 3.9% |
 
 The mean is the one the budget uses. The gap between mean and median is the
@@ -161,9 +162,26 @@ individually:
 | Checkpoint, 85.7 GB | hourly (wall clock) | ~76 s, = 2.1% of wall clock |
 | 2D HDF5 output | every 1024 iterations | ~31 s, = 0.28 h over a full run |
 
-Carpet's own figure sits between the two because it averages over the last 10
-wall clock minutes (`Carpet::timing_average_window_minutes`), so the reading
-at the end of a run does not carry the termination checkpoint.
+**Correction, 2026-08-26.** The sentence that stood here said Carpet's figure
+averages over the last 10 wall clock minutes
+(`Carpet::timing_average_window_minutes`). It does not.
+`physical_time_per_hour` is the **cumulative** average since the process
+started; the windowed one is the next column,
+`current_physical_time_per_hour`, which appears only in
+`carpet-timing..asc`. Two independent checks:
+
+- The 2026-08-26 run's last reported value was 44.16 M/h. It did 1096
+  iterations at dt = 0.06 M in 89.3 min: 65.76 M / 1.488 h = **44.2 M/h**.
+- At it_1280 the log reported 30.29. `carpet-timing..asc` gives
+  `time_evolution` = 1112.3 s over 156 iterations: 9.36 M / 0.3090 h =
+  **30.30 M/h**. `current_physical_time_per_hour` on the same line reads
+  31.24 — close, but a different number.
+
+This does not move the 2026-08-21 figure: on a run holding a steady rate the
+cumulative and windowed averages converge, which is why the 0.961 cross-check
+was sound. It matters for **any run whose rate changes**, where the two must
+disagree by construction — as they did (1.308) on the recovery run below.
+Tracked as [issue #13](https://github.com/s-sasaki-earthsea-wizard/gw230529-einstein-toolkit-aws-tf/issues/13).
 
 **`Carpet::physical_time_per_hour` was in the log all along** — it is the
 second column of every CarpetIOBasic info line, because the gallery parfile
@@ -185,6 +203,95 @@ is at t ≈ 713 M and is not in the sample. Grid point counts will not grow —
 con2prim iteration counts can. **Treat 38.5 hours as close to a floor**, and
 re-read the rate off the live log during the production run
 (`make throughput`).
+
+---
+
+## Recovery throughput, and the page cache that halved it
+
+**A run resumed from a checkpoint is exactly as fast as a fresh one — but only
+if the page cache is dropped first.** Measured 2026-08-26 on c7a.48xlarge,
+run `phase5-throughput-dx19p2`, resuming at it_1124.
+
+| Run | Conditions | sec/iter | Projection to t = 2000 M |
+| --- | --- | --- | --- |
+| 2026-08-21 | fresh, `sync_interval_minutes = 5` | 4.16 | 115 USD |
+| 2026-08-26 am | recovered, `sync_interval_minutes = 1` | 12.36 | 341 USD |
+| 2026-08-26 pm | recovered, `sync_interval_minutes = 5` | 8.0 → **4.08** | **113 USD** |
+
+The third run changed one variable from the second and did **not** fix it. The
+step in the middle of that row is the page cache being dropped by hand at
+12:36:26Z, mid-run.
+
+### What it is
+
+The restore pulls 162 GiB of checkpoints onto the volume and every byte passes
+through the page cache, filling one of the two 184 GiB NUMA nodes. Cactus then
+allocates 208 GiB, and with `vm.zone_reclaim_mode` at its default of 0 a full
+node does **not** reclaim its own clean page cache — it satisfies the
+allocation from the other node. First touch places the memory remotely and
+there it stays.
+
+Measured on the node, mid-run, before the drop:
+
+```
+                node0        node1
+MemFree          1.0 GiB     36.8 GiB
+FilePages      115.1 GiB      6.0 GiB
+AnonPages       67.6 GiB    140.4 GiB
+```
+
+Anonymous total 208 GiB. Split evenly by rank it would be 104 GiB a side, so
+the 96 ranks on node0's cores were running with about **35% of their working
+set across the interconnect**. `numa_pages_migrated` had reached 39.3M pages —
+150 GiB of AutoNUMA churn that could not succeed, because node0 had nowhere to
+put anything. `pgsteal_direct` showed 16.5 GiB reclaimed synchronously and
+`pgscan_direct_throttle` 29 throttled allocations.
+
+**A fresh run never sees it**, because initial data is generated into clean
+memory. The ordering only occurs on recovery, which is why five earlier runs
+did not show it.
+
+### The intervention
+
+`echo 1 > /proc/sys/vm/drop_caches` on the running node, 12:36:26Z:
+
+| Window (UTC) | sec/iter |
+| --- | --- |
+| 12:35 | 7.09 |
+| **12:36:26** | **cache dropped** |
+| 12:40 | 4.66 |
+| 12:45 | 3.79 |
+| 13:00 | 3.77 |
+
+Held for the remaining 54 minutes. It is now one line in
+`templates/user_data.sh.tftpl` section 3, after the restore and before the
+container (commit `b4b92d5`).
+
+### What was ruled out, and how
+
+Three independent measurements said the sidecar was innocent before the NUMA
+figures were read:
+
+| | Measured |
+| --- | --- |
+| A sidecar tick with nothing to do | **1–9 s** per 5 min (0.3–3%); 9 s is the tick after 2D output |
+| `time_io` at it_1280, from `carpet-timing..asc` | **1.5%** — the rest is `time_computing` |
+| `top` during the slow phase | 192 ranks all `R` at 100%, `%Cpu 89.9 us / 5.2 id` |
+
+Nothing was stealing cores. And the 162 GiB re-upload of
+[issue #11](https://github.com/s-sasaki-earthsea-wizard/gw230529-einstein-toolkit-aws-tf/issues/11)
+was exonerated by its own timing: on 2026-08-26 am it ran 08:30:23–08:35:09
+and the run was **faster during it** (8.5–10.5) than after it (11.75–12.75).
+
+### Steady-state checkpoint cost, re-measured
+
+| | 2026-08-21 | 2026-08-26 |
+| --- | --- | --- |
+| Checkpoint write, 85.7 GB | 76 s (2.1% of an hour) | **85 s (2.4%)** |
+
+**A checkpoint written mid-run does no NUMA damage.** Memory placement is
+settled long before, so the cache it fills is simply reclaimed. Only the
+restore-then-allocate order is dangerous.
 
 ---
 
